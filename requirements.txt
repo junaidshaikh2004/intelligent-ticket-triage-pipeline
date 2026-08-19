@@ -1,0 +1,6 @@
+langchain
+langchain-community
+langchain-core
+sentence_transformers
+chromadb
+langchain-google-genai
