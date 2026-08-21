@@ -4,7 +4,7 @@ A Python-based RAG-powered ticket triage pipeline that analyzes customer support
 
 The pipeline combines semantic retrieval, product-aware knowledge-base filtering, LLM-based classification, and structured output generation to determine the affected product, issue category, urgency, relevant knowledge-base information, recommended support team, and a customer-facing first response.
 
-> **Learning Project:** The current implementation is intentionally structured as a step-by-step pipeline. Each stage can be executed independently to make the RAG workflow easier to understand and inspect.
+> **Learning Project:** The implementation is intentionally structured as a modular, step-by-step pipeline. The complete workflow can be executed through a single command, while each individual stage can also be executed independently to make the RAG workflow easier to understand, inspect, and debug.
 
 ---
 
@@ -22,15 +22,21 @@ The pipeline accepts a support ticket containing a subject and body and processe
 8. Validate the response using a Pydantic schema
 9. Produce the final structured triage output
 
+The project provides a root-level `main.py` entry point that orchestrates the complete workflow automatically.
+
+On the first run, `main.py` checks whether the local ChromaDB vector store exists and contains data. If the knowledge base has not been built yet, it automatically runs the document loading, splitting, embedding, and vector-store creation stages before processing the ticket.
+
+On subsequent runs, the existing vector store is reused instead of rebuilding the knowledge base.
+
 The final output contains:
 
-- Product area
-- Issue category
-- Urgency
-- Reasoning
-- Knowledge-base match
-- Recommended response team
-- Draft first response
+* Product area
+* Issue category
+* Urgency
+* Reasoning
+* Knowledge-base match
+* Recommended response team
+* Draft first response
 
 ---
 
@@ -44,16 +50,16 @@ Python 3.11+ is recommended.
 
 The project uses:
 
-- Python
-- LangChain
-- LangChain Community
-- LangChain Core
-- LangChain Google GenAI
-- Sentence Transformers
-- ChromaDB
-- Pydantic
-- Python Dotenv
-- uv
+* Python
+* LangChain
+* LangChain Community
+* LangChain Core
+* LangChain Google GenAI
+* Sentence Transformers
+* ChromaDB
+* Pydantic
+* Python Dotenv
+* uv
 
 Install `uv` if it is not already installed:
 
@@ -90,9 +96,100 @@ The ChromaDB directory is also excluded from Git because it is generated locally
 
 # Running the Project
 
-The project is currently designed as a learning-oriented pipeline.
+The recommended way to run the complete ticket triage pipeline is through the root-level `main.py` entry point.
 
-Run the following modules **in order**.
+## Run the Complete Pipeline
+
+Provide a ticket ID directly:
+
+```bash
+uv run python -m main TKT-10002
+```
+
+This single command automatically handles the complete workflow:
+
+1. Checks whether the ChromaDB vector store already exists and contains data.
+2. If the knowledge base is missing or empty, runs the ingestion pipeline:
+
+   * Document loading
+   * Document splitting
+   * Embedding generation
+   * ChromaDB vector-store creation
+3. Loads `data/tickets.json`.
+4. Finds the requested ticket by ID.
+5. Runs the ticket through the triage pipeline.
+6. Prints the structured triage output as JSON.
+
+### Interactive Ticket Selection
+
+If no ticket ID is provided, the program prompts for one:
+
+```bash
+uv run python -m main
+```
+
+For example:
+
+```text
+Enter ticket ID: TKT-10002
+```
+
+The ticket ID lookup is case-insensitive.
+
+If the ticket ID does not exist in `data/tickets.json`, the program prints an error message and exits.
+
+---
+
+## Knowledge Base Initialization and Idempotency
+
+`main.py` is designed to avoid rebuilding the knowledge base every time the project is executed.
+
+Before running the ingestion pipeline, it checks the ChromaDB collection:
+
+```text
+chroma_db/
+└── db_knowledge_base
+```
+
+The knowledge base is considered ready when the `db_knowledge_base` collection exists and contains data (`collection.count() > 0`).
+
+### First Run
+
+If the ChromaDB vector store does not exist or the collection is empty, `main.py` automatically runs:
+
+```text
+document_loader()
+        ↓
+document_splitter()
+        ↓
+create_embeddings()
+        ↓
+create_vector_store()
+```
+
+### Subsequent Runs
+
+If the collection already contains data, the ingestion pipeline is skipped.
+
+This means you can repeatedly run:
+
+```bash
+uv run python -m main TKT-10002
+```
+
+without rebuilding the entire knowledge base from scratch each time.
+
+If `chroma_db/` is deleted or the collection becomes empty, the ingestion process will automatically run again on the next execution.
+
+> `chroma_db/` is generated locally and is not committed to Git.
+
+---
+
+# Running Individual Stages (for Learning / Debugging)
+
+Although `main.py` is the recommended way to run the project end-to-end, each pipeline stage can still be executed independently.
+
+This is intentionally preserved because the project is a learning-oriented implementation. Running each module separately makes it easier to understand what happens at every stage of a RAG pipeline and to inspect or debug individual components.
 
 ## 1. Load Knowledge Base
 
@@ -146,6 +243,12 @@ chroma_db/
 
 directory and stores the document chunks, metadata, and embeddings.
 
+The resulting ChromaDB collection is:
+
+```text
+db_knowledge_base
+```
+
 > `chroma_db/` is generated locally and is not committed to Git.
 
 ---
@@ -166,7 +269,13 @@ Runs a retrieval test using a sample ticket and performs product-aware knowledge
 uv run python -m agent.triage
 ```
 
-Runs the complete ticket triage pipeline and produces the structured triage output.
+Runs the ticket triage pipeline directly and produces the structured triage output.
+
+This module-level command is useful when specifically testing or debugging the triage component. For normal end-to-end execution, use:
+
+```bash
+uv run python -m main <ticket_id>
+```
 
 ---
 
@@ -177,41 +286,51 @@ flowchart TD
 
     A["Customer Support Ticket<br/>subject + body"]
 
-    A --> B["agent/triage.py<br/>Build Retrieval Query"]
+    A --> B["main.py<br/>End-to-End Entry Point"]
 
-    B --> C["rag/retriever.py<br/>Product-Aware Retrieval"]
+    B --> C{"ChromaDB<br/>Knowledge Base Exists?"}
 
-    C --> D["Sentence Transformer<br/>all-MiniLM-L6-v2"]
+    C -->|No / Empty| D["rag/loader.py<br/>Document Loading"]
+    D --> E["rag/splitter.py<br/>Document Splitting"]
+    E --> F["rag/embedder.py<br/>Embedding Generation"]
+    F --> G["rag/vector_store.py<br/>ChromaDB"]
 
-    D --> E[("ChromaDB<br/>db_knowledge_base")]
+    C -->|Yes| H["Existing ChromaDB"]
 
-    E --> F["Semantic Top-K Results"]
-
-    C --> G["Product Mapping<br/>PRODUCT_TO_OWN_DOC"]
-
-    G --> H["Product's Own Documentation<br/>Overview + Core Modules"]
-
-    F --> I["Merge + Deduplicate Context"]
-
+    G --> I["rag/retriever.py<br/>Product-Aware Retrieval"]
     H --> I
 
-    I --> J["agent/prompts.py<br/>Grounding Rules + Ticket Context"]
+    I --> J["Sentence Transformer<br/>all-MiniLM-L6-v2"]
 
-    A --> J
+    J --> K[("ChromaDB<br/>db_knowledge_base")]
 
-    J --> K["Gemini LLM<br/>ChatGoogleGenerativeAI"]
+    K --> L["Semantic Top-K Results"]
 
-    K --> L["agent/schemas.py<br/>Pydantic TriageOutput"]
+    I --> M["Product Mapping<br/>PRODUCT_TO_OWN_DOC"]
 
-    L --> M["Structured Triage Output"]
+    M --> N["Product's Own Documentation<br/>Overview + Core Modules"]
 
-    M --> N["Product Area"]
-    M --> O["Issue Category"]
-    M --> P["Urgency P1-P4"]
-    M --> Q["Reasoning"]
-    M --> R["Knowledge Base Match"]
-    M --> S["Recommended Response Team"]
-    M --> T["Draft First Response"]
+    L --> O["Merge + Deduplicate Context"]
+
+    N --> O
+
+    O --> P["agent/prompts.py<br/>Grounding Rules + Ticket Context"]
+
+    A --> P
+
+    P --> Q["Gemini LLM<br/>ChatGoogleGenerativeAI"]
+
+    Q --> R["agent/schemas.py<br/>Pydantic TriageOutput"]
+
+    R --> S["Structured Triage Output"]
+
+    S --> T["Product Area"]
+    S --> U["Issue Category"]
+    S --> V["Urgency P1-P4"]
+    S --> W["Reasoning"]
+    S --> X["Knowledge Base Match"]
+    S --> Y["Recommended Response Team"]
+    S --> Z["Draft First Response"]
 ```
 
 ---
@@ -253,22 +372,22 @@ The knowledge base contains product-specific documentation and shared support do
 
 ## Product Documentation
 
-| File | Purpose |
-|---|---|
-| `cloudsync.md` | CloudSync product capabilities, modules and support information |
-| `databridge-pro.md` | DataBridge Pro product reference |
-| `analyticshub.md` | AnalyticsHub product reference and integrations |
-| `workflowengine.md` | WorkflowEngine product reference |
-| `securevault.md` | SecureVault product reference |
+| File                | Purpose                                                         |
+| ------------------- | --------------------------------------------------------------- |
+| `cloudsync.md`      | CloudSync product capabilities, modules and support information |
+| `databridge-pro.md` | DataBridge Pro product reference                                |
+| `analyticshub.md`   | AnalyticsHub product reference and integrations                 |
+| `workflowengine.md` | WorkflowEngine product reference                                |
+| `securevault.md`    | SecureVault product reference                                   |
 
 ## Shared Documentation
 
-| File | Purpose |
-|---|---|
-| `authentication-sso.md` | Authentication and SSO related information |
+| File                              | Purpose                                            |
+| --------------------------------- | -------------------------------------------------- |
+| `authentication-sso.md`           | Authentication and SSO related information         |
 | `performance-and-integrations.md` | Shared performance and integration troubleshooting |
-| `onboarding.md` | Customer onboarding information |
-| `billing-and-plans.md` | Billing and plan related information |
+| `onboarding.md`                   | Customer onboarding information                    |
+| `billing-and-plans.md`            | Billing and plan related information               |
 
 The knowledge base is used exclusively as the retrieval source for the RAG pipeline.
 
@@ -333,6 +452,14 @@ The generated embeddings and their corresponding document chunks are stored in a
 db_knowledge_base
 ```
 
+The collection is stored locally inside:
+
+```text
+chroma_db/
+```
+
+The root-level `main.py` checks this collection before starting the ingestion pipeline so that an already-built knowledge base can be reused.
+
 ---
 
 ## 5. Product-Aware Retrieval
@@ -388,13 +515,13 @@ The ticket and retrieved knowledge-base context are passed to the Gemini model.
 
 The LLM performs:
 
-- Product classification
-- Issue classification
-- Urgency classification
-- Reasoning
-- Knowledge-base matching
-- Response-team recommendation
-- First-response generation
+* Product classification
+* Issue classification
+* Urgency classification
+* Reasoning
+* Knowledge-base matching
+* Response-team recommendation
+* First-response generation
 
 The model is instructed to remain grounded in the ticket and retrieved knowledge-base content.
 
@@ -457,6 +584,7 @@ intelligent-ticket-triage-pipeline/
 │
 ├── .env
 ├── .gitignore
+├── main.py
 ├── README.md
 ├── requirements.txt
 └── pyproject.toml
@@ -476,6 +604,12 @@ Retrieval is restricted to the ticket's product documentation and shared trouble
 
 The product's Overview and Core Modules sections are explicitly included in the retrieval context to help validate product capabilities.
 
+### Persistent knowledge base
+
+The ChromaDB vector store is persisted locally so that the knowledge base does not need to be rebuilt for every ticket.
+
+`main.py` checks whether the `db_knowledge_base` collection contains data before deciding whether ingestion is required.
+
 ### Structured output
 
 Pydantic is used to validate the final LLM response.
@@ -484,11 +618,11 @@ Pydantic is used to validate the final LLM response.
 
 The LLM is instructed not to invent:
 
-- Product capabilities
-- Troubleshooting procedures
-- Causes not supported by evidence
-- Internal support actions
-- Escalations or assignments
+* Product capabilities
+* Troubleshooting procedures
+* Causes not supported by evidence
+* Internal support actions
+* Escalations or assignments
 
 ---
 
@@ -496,17 +630,21 @@ The LLM is instructed not to invent:
 
 The current implementation focuses on the **Intelligent Ticket Triage** pipeline.
 
-The pipeline is currently exposed as a Python function:
+The primary entry point is:
+
+```bash
+uv run python -m main <ticket_id>
+```
+
+The `main.py` entry point orchestrates the complete workflow, including knowledge-base initialization when required, ticket lookup, retrieval, and triage.
+
+The underlying triage functionality is also exposed as a Python function:
 
 ```python
 triage_ticket(ticket)
 ```
 
-and can be executed through:
-
-```bash
-uv run python -m agent.triage
-```
+Individual RAG and triage modules can still be executed independently for learning, testing, and debugging.
 
 A REST API layer can be added later if required.
 
@@ -516,7 +654,13 @@ A REST API layer can be added later if required.
 
 This project is intentionally built as a modular learning implementation.
 
-Each stage of the RAG pipeline can be executed independently:
+The complete pipeline can be executed through:
+
+```bash
+uv run python -m main TKT-10002
+```
+
+At the same time, each stage remains independently executable so that the RAG workflow can be studied and inspected:
 
 ```text
 loader
@@ -532,28 +676,31 @@ retriever
 triage
 ```
 
-This makes it possible to inspect and understand each stage instead of hiding the entire workflow behind a single command.
+This separation makes it possible to understand what happens at each stage instead of hiding the entire RAG workflow behind a single implementation.
+
+For normal end-to-end execution, however, `main.py` is the recommended entry point.
 
 ---
 
 # Tech Stack
 
-- **Python**
-- **LangChain**
-- **Google Gemini**
-- **Sentence Transformers**
-- **ChromaDB**
-- **Pydantic**
-- **uv**
-- **RAG (Retrieval-Augmented Generation)**
+* **Python**
+* **LangChain**
+* **Google Gemini**
+* **Sentence Transformers**
+* **ChromaDB**
+* **Pydantic**
+* **uv**
+* **RAG (Retrieval-Augmented Generation)**
 
 ---
 
 # Future Improvements
 
-- Batch evaluation across the complete ticket dataset
-- Automated evaluation harness
-- FastAPI endpoint
-- Hybrid lexical + semantic retrieval
-- Improved retrieval evaluation and metrics
-- Automated pipeline execution
+* Batch evaluation across the complete ticket dataset
+* Automated evaluation harness
+* FastAPI endpoint
+* Hybrid lexical + semantic retrieval
+* Improved retrieval evaluation and metrics
+* Automated knowledge-base refresh when source documents change
+* Improved ticket-level evaluation and observability
